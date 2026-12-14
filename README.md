@@ -102,14 +102,42 @@ If using Deno only for spotDL, install Deno to your spotDL directory:
 If you want to install Deno system-wide instead, follow the
 [official Deno installation guide](https://docs.deno.com/runtime/getting_started/installation/).
 
+## Fork Enhancements (`main`)
+
+This repository (`R766746/spotify-downloader`, branch `main`) builds on upstream **spotDL v4** with a Windows desktop playlist GUI and improved soundtrack matching, resume, and lyrics support:
+
+- **Desktop Playlist Window ([SpotDL GUI.pyw](SpotDL%20GUI.pyw), [spotdl/gui.py](spotdl/gui.py), [spotdl/gui_worker.py](spotdl/gui_worker.py))**:
+  - **Streamed check & parallel download**: With **Download ready tracks in parallel while checking** enabled (default), **Check & download** scans local files and remote sources concurrently and begins downloading each `Ready` track immediately instead of waiting for the full playlist check to complete.
+  - **Check-first & mid-check download**: Uncheck the toggle to run **Check playlist** first and inspect local matches vs. availability; **Download N ready** unlocks as soon as the first ready track is found so downloads can still be started mid-check or after checking finishes.
+  - **Local verification before download**: Compares target MP3s in the playlist subfolder by their embedded Spotify track URL (`Already saved`), flags conflicting untagged files (`Filename conflict`), and isolates unmatchable/unavailable tracks under **Needs review only** (`No match`, `Source unavailable`, `Check failed`, `Filename conflict`, `Failed`).
+  - **Windows path & windowless execution**: Handles Windows `\\?\` extended-length resolution, playlist folder names with trailing spaces/special characters, and windowless background `ffmpeg` execution (`CREATE_NO_WINDOW`).
+- **Soundtrack & multilingual audio matching ([spotdl/utils/soundtrack.py](spotdl/utils/soundtrack.py), [spotdl/utils/formatter.py](spotdl/utils/formatter.py), [spotdl/providers/audio/base.py](spotdl/providers/audio/base.py), [spotdl/providers/audio/youtube.py](spotdl/providers/audio/youtube.py), [spotdl/providers/audio/ytmusic.py](spotdl/providers/audio/ytmusic.py))**:
+  - Parses soundtrack titles with `(From "...")`, `- From "..."`, `Language: ...; Film: ...`, curly quotes, and trailing regional language tags (`[Tamil]`, `(Tamil)`, `(Telugu)`, `(Hindi)`, `(Malayalam)`, `(Kannada)`), while guarding against cross-language mismatches.
+  - Matches transliterated film/song titles (including word-initial `ch`/`s` variants), `(feat. ...)` / `(mit ...)` suffixes, composer/split artist credits, `(Duet)` and solo `(M)` / `(F)` suffixes, and falls back to vocalist or lead-word soundtrack queries on YouTube Music and `ytsearch20` official-channel verification on YouTube.
+  - Uses thread-local `YTMusic` clients for concurrent checks and deduplicates identical YouTube video IDs across `music.youtube.com` and `www.youtube.com` during format preflight checks.
+- **Fast resume, LRCLIB lyrics & metadata enrichment ([spotdl/console/download.py](spotdl/console/download.py), [spotdl/providers/lyrics/lrclib.py](spotdl/providers/lyrics/lrclib.py), [spotdl/console/meta.py](spotdl/console/meta.py))**:
+  - Skips already-downloaded MP3s matching the target Spotify URL before full metadata/audio lookups.
+  - Adds **LRCLIB** as the default primary lyrics provider (`["lrclib", "genius", "azlyrics", "musixmatch"]`) and enriches missing MP3 tags/lyrics in place via `meta`.
+
+### Running from this GitHub repository
+
+```sh
+git clone https://github.com/R766746/spotify-downloader.git
+cd spotify-downloader
+uv sync
+uv run spotdl --download-ffmpeg
+```
+
+On Windows, double-click **SpotDL GUI.pyw** in File Explorer (or run `.venv\Scripts\pythonw.exe "SpotDL GUI.pyw"`) to open **SpotDL Playlist Downloader**.
+
 ## Usage
 
 ### Windows desktop window
 
-After setting up the checkout, double-click **SpotDL GUI.pyw** in File Explorer.
-Paste a Spotify playlist link, choose a folder, and select **Check playlist**.
-SpotDL identifies matching local files and checks which remaining tracks have playable audio sources.
-Select **Download available** to start and follow the per-track and overall progress.
+1. Double-click **SpotDL GUI.pyw** in the repository root.
+2. Paste a Spotify playlist link (`open.spotify.com/playlist/...` or `spotify:playlist:...`) and choose a download folder (`SpotDL` creates a subfolder named after the playlist inside it).
+3. Leave **Download ready tracks in parallel while checking** checked and click **Check & download** to verify saved/available tracks and download ready songs concurrently — or uncheck it, click **Check playlist**, and trigger **Download ready** whenever you are ready.
+4. Track overall progress, per-track status/progress, Activity logs, and use **Needs review only** to inspect skipped or unmatched songs.
 
 Using SpotDL without options:
 
