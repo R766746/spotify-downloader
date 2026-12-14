@@ -4,6 +4,7 @@ Piped module for downloading and searching songs.
 
 import logging
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
@@ -56,6 +57,8 @@ class Piped(AudioProvider):
         search_query: Optional[str] = None,
         filter_results: bool = True,
         yt_dlp_args: Optional[str] = None,
+        *,
+        output_directory: Optional[Path] = None,
     ) -> None:
         """
         Pipe audio provider class
@@ -74,6 +77,7 @@ class Piped(AudioProvider):
             search_query=search_query,
             filter_results=filter_results,
             yt_dlp_args=yt_dlp_args,
+            output_directory=output_directory,
         )
         self.session = requests.Session()
 

@@ -87,7 +87,7 @@ def parse_lrc_timestamps(lyrics: str) -> List[Tuple[str, float]]:
 
         try:
             minute, sec, millisecond = time_tag_vals
-            time = to_ms(min=minute, sec=sec, ms=millisecond)
+            time = to_ms(min=minute, sec=sec, ms=millisecond.ljust(3, "0"))
             lrc_data.append((text, time))
         except (ValueError, TypeError):
             continue

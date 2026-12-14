@@ -55,7 +55,7 @@ def test_yt_search(mocker):
 
 
 def test_yt_get_results(mocker):
-    mocker.patch(
+    extract = mocker.patch(
         "spotdl.providers.audio.youtube.YoutubeDL.extract_info",
         return_value={
             "entries": [
@@ -75,6 +75,9 @@ def test_yt_get_results(mocker):
 
     results = provider.get_results("Lost Identities Moments")
 
+    extract.assert_called_once_with(
+        "ytsearch20:Lost Identities Moments", download=False
+    )
     assert results and len(results) > 5
     assert results[0].url == "https://www.youtube.com/watch?v=video_0"
     assert results[0].duration == 180
@@ -105,3 +108,45 @@ def test_yt_get_results_normalizes_null_metadata(mocker):
     assert results[0].duration == 0
     assert results[0].author == ""
     assert results[0].views == 0
+
+
+def test_yt_soundtrack_search_matches_official_and_rejects_other_singers(mocker):
+    song = Song.from_missing_data(
+        name="Vaanaviley - Language: Tamil; Film: Ramanaa; Film Artist 1: Vijayakanth",
+        artists=["Ilaiyaraaja", "Sadhana Sargam"],
+        album_name="Ramanaa",
+        duration=315,
+        song_id="ramanaa_track",
+    )
+    bad_karaoke = {
+        "id": "karaoke_id",
+        "title": "Vaanaviley Karaoke | Ramanaa",
+        "duration": 315,
+        "uploader": "Karaoke Channel",
+        "view_count": 5000,
+    }
+    other_singer = {
+        "id": "hariharan_id",
+        "title": "Vaanaviley -Ramanaa-Isaignani Ilayaraja | Golden Voice Of Hariharan",
+        "duration": 317,
+        "uploader": "Some Channel",
+        "view_count": 9000,
+    }
+    official = {
+        "id": "official_id",
+        "title": "Vaanaviley Video Song | Ramanaa Tamil Movie | Ilayaraja",
+        "duration": 312,
+        "uploader": "Star Music India",
+        "view_count": 10000,
+    }
+    mocker.patch(
+        "spotdl.providers.audio.youtube.YoutubeDL.extract_info",
+        side_effect=[
+            {"entries": []},
+            {"entries": []},
+            {"entries": [bad_karaoke, other_singer, official]},
+        ],
+    )
+
+    provider = YouTube()
+    assert provider.search(song) == "https://www.youtube.com/watch?v=official_id"

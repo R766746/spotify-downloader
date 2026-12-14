@@ -1,11 +1,15 @@
 from pathlib import Path
 
+import pytest
+
 from spotdl.types.song import Song, SongList
 from spotdl.utils.formatter import (
     create_file_name,
     create_song_title,
     parse_duration,
     sanitize_string,
+    soundtrack_album_name,
+    split_soundtrack_title,
 )
 
 
@@ -166,3 +170,49 @@ def test_parse_duration():
     assert parse_duration("views") == float(0.0)
     assert parse_duration([1, 2, 3]) == float(0.0)  # type: ignore
     assert parse_duration({"json": "data"}) == float(0.0)  # type: ignore
+
+
+@pytest.mark.parametrize(
+    "raw_title,expected_title,expected_film",
+    [
+        ('Oru Mantharappu (From "Chinna Jameen")', "Oru Mantharappu", "Chinna Jameen"),
+        (
+            "Ennai Thalatta Varuvala (From \u201cKadhalakku Mariyathai\u201d)",
+            "Ennai Thalatta Varuvala",
+            "Kadhalakku Mariyathai",
+        ),
+        (
+            'Otharoopa Tharen (From" Nattupura Pattu")',
+            "Otharoopa Tharen",
+            "Nattupura Pattu",
+        ),
+        (
+            "Alli Mudicha - Language: Tamil; Film: Ramanaa; Film Artist 1: Vijayakanth",
+            "Alli Mudicha",
+            "Ramanaa",
+        ),
+        ("Plain Track Title", "Plain Track Title", None),
+        ('Fear Song (From "Devara Part 1") [Tamil]', "Fear Song", "Devara Part 1"),
+        ('Bimbilikki Pilapi (From "Prince ")(Tamil)', "Bimbilikki Pilapi", "Prince"),
+        (
+            'Menaminiki - From "Ninaivo Oru Paravai"',
+            "Menaminiki",
+            "Ninaivo Oru Paravai",
+        ),
+    ],
+)
+def test_split_soundtrack_title(raw_title, expected_title, expected_film):
+    assert split_soundtrack_title(raw_title) == (expected_title, expected_film)
+
+
+@pytest.mark.parametrize(
+    "raw_album,expected_album",
+    [
+        ("Devara Part 1 - Tamil", "Devara Part 1"),
+        ("Prince (Tamil)", "Prince"),
+        ("Kalki 2898 AD (Tamil)", "Kalki 2898 AD"),
+        ("Chinna Gounder (Original Motion Picture Soundtrack)", "Chinna Gounder"),
+    ],
+)
+def test_soundtrack_album_name(raw_album, expected_album):
+    assert soundtrack_album_name(raw_album) == expected_album

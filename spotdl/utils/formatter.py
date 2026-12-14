@@ -9,7 +9,7 @@ import logging
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from unicodedata import normalize
 
 import pykakasi
@@ -25,6 +25,8 @@ __all__ = [
     "JAP_REGEX",
     "DISALLOWED_REGEX",
     "create_song_title",
+    "split_soundtrack_title",
+    "soundtrack_album_name",
     "sanitize_string",
     "slugify",
     "format_query",
@@ -70,7 +72,42 @@ JAP_REGEX = re.compile(
 
 DISALLOWED_REGEX = re.compile(r"[^-a-zA-Z0-9\!\@\$]+")
 
+_LANGUAGE_TAGS = r"(?:tamil|telugu|hindi|malayalam|kannada)"
+_LANGUAGE_SUFFIX = rf"(?:\s*-\s*|\s*[\(\[])\s*{_LANGUAGE_TAGS}(?:\s+version)?\s*[\)\]]?"
+SOUNDTRACK_TITLE = re.compile(
+    r"\s+(?:-\s*|[\(\[])\s*from\s*[\"'\u201c\u201d\u2018\u2019]+\s*"
+    r"(.+?)\s*[\"'\u201c\u201d\u2018\u2019]+[\)\]]?"
+    rf"(?:\s*[\(\[]\s*{_LANGUAGE_TAGS}(?:\s+version)?\s*[\)\]])*\s*$",
+    re.IGNORECASE,
+)
+FILM_METADATA_TITLE = re.compile(
+    r"\s*-\s*Language:\s*[^;]+;\s*Film:\s*([^;]+?)(?:;.*)?$",
+    re.IGNORECASE,
+)
+SOUNDTRACK_ALBUM = re.compile(
+    r"(?:\s*\((?:original\s+)?(?:motion picture\s+)?soundtrack\)"
+    r"(?:\s*-\s*(?:ep|single))?"
+    rf"|{_LANGUAGE_SUFFIX})+\s*$",
+    re.IGNORECASE,
+)
+
 logger = logging.getLogger(__name__)
+
+
+def split_soundtrack_title(title: str) -> Tuple[str, Optional[str]]:
+    """Separate a track title from a trailing film credit."""
+    credit = SOUNDTRACK_TITLE.search(title)
+    if credit:
+        return title[: credit.start()].strip(), credit.group(1).strip()
+    film_meta = FILM_METADATA_TITLE.search(title)
+    if film_meta:
+        return title[: film_meta.start()].strip(), film_meta.group(1).strip()
+    return title, None
+
+
+def soundtrack_album_name(album: Optional[str]) -> str:
+    """Return the album title without a generic soundtrack suffix."""
+    return SOUNDTRACK_ALBUM.sub("", album or "").strip()
 
 
 def create_song_title(song_name: str, song_artists: List[str]) -> str:

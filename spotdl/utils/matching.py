@@ -17,6 +17,7 @@ from spotdl.utils.formatter import (
     slugify,
 )
 from spotdl.utils.logging import MATCH
+from spotdl.utils.soundtrack import order_soundtrack_results
 
 __all__ = [
     "FORBIDDEN_WORDS",
@@ -38,6 +39,7 @@ __all__ = [
     "calc_name_match",
     "calc_time_match",
     "calc_album_match",
+    "order_soundtrack_results",
 ]
 
 logger = logging.getLogger(__name__)
@@ -889,14 +891,25 @@ def order_results(
             )
             continue
 
-        # Ignore results with artists match lower than 70%
         if artists_match < 70 and result.source != "slider.kz":
-            debug(
-                song.song_id,
-                result.result_id,
-                "Skipping result due to artists match lower than 70%",
+            # Soundtrack releases can credit different subsets of the same artists.
+            same_recording = (
+                result.verified
+                and name_match == album_match == 100
+                and abs(song.duration - result.duration) <= 3
+                and result.artists
+                and not {slugify(artist) for artist in song.artists}.isdisjoint(
+                    slugify(artist) for artist in result.artists
+                )
             )
-            continue
+            if not same_recording:
+                debug(
+                    song.song_id,
+                    result.result_id,
+                    "Skipping result due to artists match lower than 70%",
+                )
+                continue
+            artists_match = 70.0
 
         # Calculate total match
         average_match = (artists_match + name_match) / 2
@@ -970,4 +983,6 @@ def order_results(
         # the results along with the avg Match
         links_with_match_value[result] = average_match
 
-    return links_with_match_value
+    return links_with_match_value or order_soundtrack_results(
+        results, song, max_exact_delta=6
+    )

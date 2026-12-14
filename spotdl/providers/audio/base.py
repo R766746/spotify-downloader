@@ -5,7 +5,8 @@ Base audio provider module.
 import logging
 import re
 import shlex
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import AbstractSet, Any, Dict, List, Optional, Tuple
 
 from yt_dlp import YoutubeDL
 
@@ -17,8 +18,16 @@ from spotdl.utils.formatter import (
     args_to_ytdlp_options,
     create_search_query,
     create_song_title,
+    slugify,
+    soundtrack_album_name,
+    split_soundtrack_title,
 )
-from spotdl.utils.matching import get_best_matches, order_results
+from spotdl.utils.matching import (
+    get_best_matches,
+    order_results,
+    order_soundtrack_results,
+)
+from spotdl.utils.soundtrack import order_youtube_soundtrack_results
 
 __all__ = ["AudioProviderError", "AudioProvider", "ISRC_REGEX", "YTDLLogger"]
 
@@ -75,6 +84,8 @@ class AudioProvider:
 
     SUPPORTS_ISRC: bool
     GET_RESULTS_OPTS: List[Dict[str, Any]]
+    SOUNDTRACK_SEARCH_OPTS: Optional[List[Dict[str, Any]]] = None
+    ALLOW_BARE_TITLE_SOUNDTRACK: bool = True
 
     def __init__(
         self,
@@ -83,6 +94,8 @@ class AudioProvider:
         search_query: Optional[str] = None,
         filter_results: bool = True,
         yt_dlp_args: Optional[str] = None,
+        *,
+        output_directory: Optional[Path] = None,
     ) -> None:
         """
         Base class for audio providers.
@@ -107,6 +120,7 @@ class AudioProvider:
         else:
             ytdl_format = "bestaudio/best"
 
+        download_directory = output_directory or get_temp_path()
         yt_dlp_options = {
             "format": ytdl_format,
             "quiet": True,
@@ -114,7 +128,7 @@ class AudioProvider:
             "encoding": "UTF-8",
             "logger": YTDLLogger(),
             "cookiefile": self.cookie_file,
-            "outtmpl": str((get_temp_path() / "%(id)s.%(ext)s").resolve()),
+            "outtmpl": str((download_directory / "%(id)s.%(ext)s").resolve()),
             "retries": 5,
             "extractor_args": {},
         }
@@ -157,7 +171,13 @@ class AudioProvider:
 
         return data["view_count"]
 
-    def search(self, song: Song, only_verified: bool = False) -> Optional[str]:
+    def search(
+        self,
+        song: Song,
+        only_verified: bool = False,
+        *,
+        excluded_urls: AbstractSet[str] = frozenset(),
+    ) -> Optional[str]:
         """
         Search for a song and return best match.
 
@@ -181,7 +201,11 @@ class AudioProvider:
 
         # search for song using isrc if it's available
         if song.isrc and self.SUPPORTS_ISRC and not self.search_query:
-            isrc_results = self.get_results(song.isrc)
+            isrc_results = [
+                result
+                for result in self.get_results(song.isrc)
+                if result.url not in excluded_urls
+            ]
 
             if only_verified:
                 isrc_results = [result for result in isrc_results if result.verified]
@@ -238,11 +262,113 @@ class AudioProvider:
 
                         return best_isrc[0].url
 
+        match = self._search_by_query(
+            song, search_query, only_verified, isrc_urls, excluded_urls=excluded_urls
+        )
+        if match is None and not self.search_query and song.artists:
+            match = self._search_soundtrack_fallbacks(
+                song, only_verified, isrc_urls, excluded_urls
+            )
+
+        return match
+
+    def _search_soundtrack_fallbacks(
+        self,
+        song: Song,
+        only_verified: bool,
+        isrc_urls: List[str],
+        excluded_urls: AbstractSet[str],
+    ) -> Optional[str]:
+        """Try artist-shortened, soundtrack, bare-title, and lead-word queries."""
+        title, film = split_soundtrack_title(song.name)
+        short_query = f"{title} {song.artists[0]}".lower()
+        match = self._search_by_query(
+            song, short_query, only_verified, isrc_urls, excluded_urls=excluded_urls
+        )
+        if match is not None:
+            return match
+
+        album = film or soundtrack_album_name(song.album_name)
+        if not album:
+            return None
+
+        album_query = f"{title} {album}".lower()
+        if album_query != short_query:
+            match = self._search_by_query(
+                song,
+                album_query,
+                only_verified,
+                isrc_urls,
+                soundtrack_only=True,
+                excluded_urls=excluded_urls,
+            )
+        if (
+            match is None
+            and self.SOUNDTRACK_SEARCH_OPTS
+            and self.ALLOW_BARE_TITLE_SOUNDTRACK
+        ):
+            for candidate in song.artists[1:2]:
+                singer_query = f"{title} {candidate}".lower()
+                if singer_query not in (short_query, album_query):
+                    match = self._search_by_query(
+                        song,
+                        singer_query,
+                        only_verified,
+                        isrc_urls,
+                        soundtrack_only=True,
+                        excluded_urls=excluded_urls,
+                    )
+                    if match is not None:
+                        return match
+
+            match = self._search_by_query(
+                song,
+                title.lower(),
+                only_verified,
+                isrc_urls,
+                soundtrack_only=True,
+                excluded_urls=excluded_urls,
+            )
+            if match is None:
+                title_words = slugify(title).split("-")
+                lead_query = f"{title_words[0]} {song.artists[0]}".lower()
+                if (
+                    len(title_words) >= 2
+                    and len(title_words[0]) >= 5
+                    and lead_query != short_query
+                ):
+                    match = self._search_by_query(
+                        song,
+                        lead_query,
+                        only_verified,
+                        isrc_urls,
+                        soundtrack_only=True,
+                        excluded_urls=excluded_urls,
+                    )
+        return match
+
+    def _search_by_query(
+        self,
+        song: Song,
+        search_query: str,
+        only_verified: bool,
+        isrc_urls: List[str],
+        *,
+        soundtrack_only: bool = False,
+        excluded_urls: AbstractSet[str] = frozenset(),
+    ) -> Optional[str]:
         results: Dict[Result, float] = {}
-        for options in self.GET_RESULTS_OPTS:
+        search_options = self.GET_RESULTS_OPTS
+        if soundtrack_only and self.SOUNDTRACK_SEARCH_OPTS is not None:
+            search_options = self.SOUNDTRACK_SEARCH_OPTS
+        for options in search_options:
             # Query YTM by songs only first, this way if we get correct result on the first try
             # we don't have to make another request
-            search_results = self.get_results(search_query, **options)
+            search_results = [
+                result
+                for result in self.get_results(search_query, **options)
+                if result.url not in excluded_urls
+            ]
 
             if only_verified:
                 search_results = [
@@ -276,7 +402,12 @@ class AudioProvider:
                 "[%s] Have to filter results: %s", song.song_id, self.filter_results
             )
 
-            if self.filter_results:
+            if soundtrack_only:
+                if self.name == "YouTube":
+                    new_results = order_youtube_soundtrack_results(search_results, song)
+                else:
+                    new_results = order_soundtrack_results(search_results, song)
+            elif self.filter_results:
                 # Order results
                 new_results = order_results(search_results, song, self.search_query)
             else:
@@ -406,7 +537,9 @@ class AudioProvider:
                 warn_if_deno_missing()
 
             logger.debug(exception)
-            raise AudioProviderError(f"YT-DLP download error - {url}") from exception
+            raise AudioProviderError(
+                f"YT-DLP download error - {url} - {exception}"
+            ) from exception
 
         raise AudioProviderError(f"No metadata found for the provided url {url}")
 

@@ -14,6 +14,8 @@ import base64
 import logging
 import re
 from pathlib import Path
+from shutil import copy2
+from tempfile import NamedTemporaryFile
 from typing import Any, Dict, Optional
 
 import requests
@@ -32,6 +34,7 @@ from mutagen.id3._frames import (
     TDRC,
     TIT2,
     TPE1,
+    TPUB,
     TRCK,
     TSRC,
     TYER,
@@ -58,6 +61,7 @@ __all__ = [
     "MP3_TO_SONG",
     "LRC_REGEX",
     "embed_metadata",
+    "enrich_mp3_metadata",
     "embed_cover",
     "embed_lyrics",
     "get_file_metadata",
@@ -159,6 +163,18 @@ MP3_TO_SONG = {
 LRC_REGEX = re.compile(r"(\[\d{2}:\d{2}.\d{2,3}\])")
 
 
+def _release_genre(song: Song) -> Optional[str]:
+    if song.genres:
+        return song.genres[0].title()
+    if re.search(
+        r"\b(?:soundtrack|original background score)\b|\(from\s+[\"']",
+        song.album_name or "",
+        re.IGNORECASE,
+    ):
+        return "Soundtrack"
+    return None
+
+
 def embed_metadata(
     output_file: Path,
     song: Song,
@@ -209,8 +225,9 @@ def embed_metadata(
     if album_name:
         audio_file[tag_preset["album"]] = album_name
 
-    if song.genres:
-        audio_file[tag_preset["genre"]] = song.genres[0].title()
+    genre = _release_genre(song)
+    if genre:
+        audio_file[tag_preset["genre"]] = genre
 
     if song.copyright_text:
         audio_file[tag_preset["copyright"]] = song.copyright_text
@@ -246,6 +263,8 @@ def embed_metadata(
         audio_file = ID3(str(output_file.resolve()))
 
         audio_file.add(WOAS(encoding=3, url=song.url))
+        if song.publisher:
+            audio_file.add(TPUB(encoding=3, text=song.publisher))
 
         if song.download_url:
             audio_file.add(COMM(encoding=3, text=song.download_url))
@@ -272,6 +291,47 @@ def embed_metadata(
         audio_file.save(v23_sep=id3_separator, v2_version=3)
     else:
         audio_file.save()
+
+
+def enrich_mp3_metadata(path: Path, song: Song, id3_separator: str = "/") -> bool:
+    """Add missing tags to an MP3 and atomically replace the tagged file."""
+    original = path.stat()
+    tags = ID3(path)
+    new_tags = (
+        (TPUB, song.publisher),
+        (TCON, _release_genre(song)),
+        (TSRC, song.isrc),
+        (TCOP, song.copyright_text),
+    )
+    changed = False
+    for frame, value in new_tags:
+        if value and not any(str(tag).strip() for tag in tags.getall(frame.__name__)):
+            tags.add(frame(encoding=3, text=value))
+            changed = True
+
+    if song.lyrics and not (tags.getall("USLT") or tags.getall("SYLT")):
+        embed_lyrics(tags, song, "mp3")
+        changed = True
+
+    if not changed:
+        return False
+
+    with NamedTemporaryFile(
+        dir=path.parent, prefix=".spotdl-tags-", suffix=".tmp", delete=False
+    ) as temporary:
+        staged = Path(temporary.name)
+
+    try:
+        copy2(path, staged)
+        tags.save(staged, v2_version=max(tags.version[1], 3), v23_sep=id3_separator)
+        current = path.stat()
+        if (current.st_mtime_ns, current.st_size) != (original.st_mtime_ns, original.st_size):
+            raise MetadataError(f"The file changed during tagging: {path.name}")
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+    return True
 
 
 def embed_cover(audio_file, song: Song, encoding: str):
@@ -410,6 +470,8 @@ def get_file_metadata(path: Path, id3_separator: str = "/") -> Optional[Dict[str
             val = audio_file.get(M4A_TAG_PRESET[key])
         elif path.suffix == ".mp3":
             val = audio_file.get(MP3_TAG_PRESET[key])
+            if key == "encodedby":
+                val = audio_file.get("TPUB") or val
         else:
             val = audio_file.get(key)
 

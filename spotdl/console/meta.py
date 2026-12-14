@@ -7,11 +7,18 @@ import logging
 from pathlib import Path
 from typing import List
 
+from mutagen.mp3 import MP3
+
 from spotdl.download.downloader import Downloader
 from spotdl.types.song import Song
 from spotdl.utils.ffmpeg import FFMPEG_FORMATS
 from spotdl.utils.lrc import generate_lrc
-from spotdl.utils.metadata import embed_metadata, get_file_metadata
+from spotdl.utils.metadata import (
+    MetadataError,
+    embed_metadata,
+    enrich_mp3_metadata,
+    get_file_metadata,
+)
 from spotdl.utils.search import QueryError, get_search_results, parse_query, reinit_song
 
 __all__ = ["meta"]
@@ -54,6 +61,29 @@ def meta(query: List[str], downloader: Downloader) -> None:
     def process_file(file: Path):
         # metadata of the file, url is present in the file.
         song_meta = get_file_metadata(file, downloader.settings["id3_separator"])
+
+        if (
+            file.suffix == ".mp3"
+            and song_meta
+            and song_meta.get("name")
+            and song_meta.get("artists")
+            and song_meta.get("album_name")
+            and song_meta.get("album_art")
+            and song_meta.get("track_number")
+            and (song_meta.get("url") or "").startswith("https://open.spotify.com/track/")
+            and not downloader.settings["force_update_metadata"]
+            and not downloader.settings["generate_lrc"]
+        ):
+            song = Song.from_missing_data(**song_meta)
+            try:
+                if not song.lyrics:
+                    song.duration = round(MP3(file).info.length)
+                    song.lyrics = downloader.search_lyrics(song)
+                if enrich_mp3_metadata(file, song, downloader.settings["id3_separator"]):
+                    logger.info("Added missing tags to %s", file.name)
+            except (OSError, MetadataError) as error:
+                logger.error("Could not update tags for %s: %s", file.name, error)
+            return None
 
         # Check if song has metadata
         # and if it has all the required fields

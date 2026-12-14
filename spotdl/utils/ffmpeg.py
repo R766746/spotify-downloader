@@ -152,6 +152,7 @@ def get_ffmpeg_version(ffmpeg: str = "ffmpeg") -> Tuple[Optional[float], Optiona
         [ffmpeg, "-version"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         encoding="utf-8",
     ) as process:
         output = "".join(process.communicate())
@@ -346,6 +347,7 @@ def convert(
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         universal_newlines=False,
     ) as process:
         if not progress_handler:
@@ -469,6 +471,7 @@ async def async_convert(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         limit=2**20,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
     if not progress_handler:

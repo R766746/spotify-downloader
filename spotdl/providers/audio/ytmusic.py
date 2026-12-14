@@ -4,6 +4,7 @@ YTMusic module for downloading and searching songs.
 
 import logging
 import re
+import threading
 from typing import Any, Dict, List
 
 from ytmusicapi import YTMusic
@@ -49,6 +50,14 @@ class YouTubeMusic(AudioProvider):
         {"filter": "songs", "ignore_spelling": True, "limit": 50},
         {"filter": "videos", "ignore_spelling": True, "limit": 50},
     ]
+    SOUNDTRACK_SEARCH_OPTS = [
+        {
+            "filter": "songs",
+            "ignore_spelling": False,
+            "limit": 20,
+            "log_search_failures": False,
+        }
+    ]
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """
@@ -61,7 +70,25 @@ class YouTubeMusic(AudioProvider):
 
         super().__init__(*args, **kwargs)
 
+        self._init_thread = threading.get_ident()
+        self._thread_clients = threading.local()
         self.client = self._create_client()
+
+    def _get_client(self) -> YTMusic:
+        if threading.get_ident() == self._init_thread:
+            return self.client
+        client = getattr(self._thread_clients, "client", None)
+        if client is None:
+            client = self._create_client()
+            self._thread_clients.client = client
+        return client
+
+    def _reset_client(self) -> None:
+        client = self._create_client()
+        if threading.get_ident() == self._init_thread:
+            self.client = client
+        else:
+            self._thread_clients.client = client
 
     @staticmethod
     def _create_client() -> YTMusic:
@@ -92,7 +119,7 @@ class YouTubeMusic(AudioProvider):
         #     kwargs["filter"] = "songs"
 
         for attempt in range(self.SEARCH_ATTEMPTS):
-            search_results = self.client.search(search_term, **kwargs)
+            search_results = self._get_client().search(search_term, **kwargs)
 
             # Simplify results
             results = []
@@ -155,6 +182,6 @@ class YouTubeMusic(AudioProvider):
                     attempt + 1,
                     self.SEARCH_ATTEMPTS,
                 )
-            self.client = self._create_client()
+            self._reset_client()
 
         return []

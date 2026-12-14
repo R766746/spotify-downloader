@@ -19,6 +19,8 @@ class YouTube(AudioProvider):
 
     SUPPORTS_ISRC = False
     GET_RESULTS_OPTS: List[Dict[str, Any]] = [{}]
+    SOUNDTRACK_SEARCH_OPTS = [{}]
+    ALLOW_BARE_TITLE_SOUNDTRACK = False
 
     def get_results(
         self, search_term: str, *_args, **_kwargs
@@ -35,10 +37,11 @@ class YouTube(AudioProvider):
         search_opts: Dict[str, Any] = {
             **self.audio_handler.params,
             "skip_download": True,
+            "extract_flat": "in_playlist",
         }
 
         with YoutubeDL(search_opts) as ydl:
-            info = ydl.extract_info(f"ytsearch10:{search_term}", download=False)
+            info = ydl.extract_info(f"ytsearch20:{search_term}", download=False)
 
         if not info or "entries" not in info:
             return []

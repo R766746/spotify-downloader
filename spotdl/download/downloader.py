@@ -11,22 +11,35 @@ import shutil
 import sys
 import traceback
 from argparse import Namespace
+from collections import deque
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Type, Union
+from tempfile import TemporaryDirectory
+from typing import Dict, List, Optional, Set, Tuple, Type, Union
+from urllib.parse import parse_qs, urlsplit
 
+from requests import RequestException
 from yt_dlp.postprocessor.modify_chapters import ModifyChaptersPP
 from yt_dlp.postprocessor.sponsorblock import SponsorBlockPP
+from ytmusicapi.exceptions import YTMusicServerError
 
-from spotdl.download.progress_handler import ProgressHandler
+from spotdl.download.progress_handler import ProgressHandler, SongTracker
 from spotdl.providers.audio import (
     AudioProvider,
+    AudioProviderError,
     BandCamp,
     Piped,
     SoundCloud,
     YouTube,
     YouTubeMusic,
 )
-from spotdl.providers.lyrics import AzLyrics, Genius, LyricsProvider, MusixMatch, Synced
+from spotdl.providers.lyrics import (
+    AzLyrics,
+    Genius,
+    LrcLib,
+    LyricsProvider,
+    MusixMatch,
+    Synced,
+)
 from spotdl.types.options import DownloaderOptionalOptions, DownloaderOptions
 from spotdl.types.song import Song
 from spotdl.utils.archive import Archive
@@ -62,6 +75,7 @@ AUDIO_PROVIDERS: Dict[str, Type[AudioProvider]] = {
 }
 
 LYRICS_PROVIDERS: Dict[str, Type[LyricsProvider]] = {
+    "lrclib": LrcLib,
     "genius": Genius,
     "musixmatch": MusixMatch,
     "azlyrics": AzLyrics,
@@ -395,6 +409,106 @@ class Downloader:
 
         raise LookupError(f"No results found for song: {song.display_name}")
 
+    @staticmethod
+    def _youtube_video_id(url: str) -> Optional[str]:
+        parts = urlsplit(url)
+        if parts.netloc.endswith("youtube.com"):
+            return parse_qs(parts.query).get("v", [None])[0]
+        return None
+
+    def _download_audio(
+        self,
+        song: Song,
+        downloader: AudioProvider,
+        tracker: Optional[SongTracker] = None,
+        *,
+        download: bool = True,
+    ) -> Tuple[str, Dict]:
+        providers = [None] if song.download_url is not None else self.audio_providers
+        attempts = deque((provider, False) for provider in providers)
+        tried_urls: Set[str] = set()
+        tried_videos: Set[str] = set()
+        last_error = None
+
+        while attempts:
+            provider, alternate = attempts.popleft()
+            url = None
+            try:
+                if provider is None:
+                    url = song.download_url
+                else:
+                    if tracker is not None:
+                        tracker.notify_searching()
+                    if alternate:
+                        url = provider.search(
+                            song,
+                            self.settings["only_verified_results"],
+                            excluded_urls=tried_urls,
+                        )
+                    else:
+                        url = provider.search(
+                            song, self.settings["only_verified_results"]
+                        )
+
+                video_id = self._youtube_video_id(url) if url else None
+                if (
+                    not url
+                    or url in tried_urls
+                    or (video_id is not None and video_id in tried_videos)
+                ):
+                    if url and provider is not None and not alternate:
+                        tried_urls.add(url)
+                        attempts.append((provider, True))
+                    continue
+
+                tried_urls.add(url)
+                if video_id is not None:
+                    tried_videos.add(video_id)
+                if tracker is not None:
+                    tracker.notify_getting_meta()
+                metadata = downloader.get_download_metadata(url, download=download)
+                if not download and (
+                    not metadata.get("format_id") or metadata.get("acodec") == "none"
+                ):
+                    raise AudioProviderError(
+                        f"No playable audio format was found for {url}"
+                    )
+                return url, metadata
+            except (AudioProviderError, RequestException, YTMusicServerError) as error:
+                last_error = error
+                if provider is not None and url and not alternate:
+                    attempts.append((provider, True))
+                logger.debug(
+                    "Audio attempt failed for %s: %s", song.display_name, error
+                )
+
+        if last_error is not None:
+            raise last_error
+
+        raise LookupError(f"No results found for song: {song.display_name}")
+
+    def _create_audio_downloader(
+        self, output_directory: Optional[Path] = None
+    ) -> AudioProvider:
+        downloader_class = (
+            Piped if self.settings["audio_providers"][0] == "piped" else AudioProvider
+        )
+        return downloader_class(
+            output_format=self.settings["format"],
+            cookie_file=self.settings["cookie_file"],
+            search_query=self.settings["search_query"],
+            filter_results=self.settings["filter_results"],
+            yt_dlp_args=self.settings["yt_dlp_args"],
+            output_directory=output_directory,
+        )
+
+    def check_audio(self, song: Song) -> str:
+        """Find a matched source with a playable format without downloading it."""
+        url, _ = self._download_audio(
+            song, self._create_audio_downloader(), download=False
+        )
+        return url
+
     def search_lyrics(self, song: Song) -> Optional[str]:
         """
         Search for lyrics using all available providers.
@@ -407,7 +521,12 @@ class Downloader:
         """
 
         for lyrics_provider in self.lyrics_providers:
-            lyrics = lyrics_provider.get_lyrics(song.name, song.artists)
+            lyrics = lyrics_provider.get_lyrics(
+                song.name,
+                song.artists,
+                album_name=song.album_name,
+                duration=song.duration,
+            )
             if lyrics:
                 logger.debug(
                     "Found lyrics for %s on %s", song.display_name, lyrics_provider.name
@@ -513,11 +632,9 @@ class Downloader:
 
         # Initialize the progress tracker
         display_progress_tracker = self.progress_handler.get_new_tracker(song)
+        download_directory = None
 
         try:
-            # Create the temp folder path
-            temp_folder = get_temp_path()
-
             # Check if there is an already existing song file, with the same spotify URL in its
             # metadata, but saved under a different name. If so, save its path.
             dup_song_paths: List[Path] = self.known_songs.get(song.url, [])
@@ -681,56 +798,25 @@ class Downloader:
             # Create the output directory if it doesn't exist
             output_file.parent.mkdir(parents=True, exist_ok=True)
 
-            # Initialize audio downloader
-            audio_downloader: Union[AudioProvider, Piped]
-            if self.settings["audio_providers"][0] == "piped":
-                audio_downloader = Piped(
-                    output_format=self.settings["format"],
-                    cookie_file=self.settings["cookie_file"],
-                    search_query=self.settings["search_query"],
-                    filter_results=self.settings["filter_results"],
-                    yt_dlp_args=self.settings["yt_dlp_args"],
-                )
-            else:
-                audio_downloader = AudioProvider(
-                    output_format=self.settings["format"],
-                    cookie_file=self.settings["cookie_file"],
-                    search_query=self.settings["search_query"],
-                    filter_results=self.settings["filter_results"],
-                    yt_dlp_args=self.settings["yt_dlp_args"],
-                )
+            # Playlist entries can resolve to the same video ID in parallel.
+            download_directory = TemporaryDirectory(
+                dir=get_temp_path(), ignore_cleanup_errors=True
+            )
+            temp_folder = Path(download_directory.name)
+            audio_downloader = self._create_audio_downloader(temp_folder)
 
             # Add progress hook to the audio provider
             audio_downloader.audio_handler.add_progress_hook(
                 display_progress_tracker.yt_dlp_progress_hook
             )
 
-            if song.download_url is None:
-                display_progress_tracker.notify_searching()
-                download_url = await loop.run_in_executor(None, self.search, song)
-            else:
-                download_url = song.download_url
-
-            display_progress_tracker.notify_getting_meta()
-
-            logger.debug("Downloading %s using %s", song.display_name, download_url)
-            download_info = await loop.run_in_executor(
+            download_url, download_info = await loop.run_in_executor(
                 None,
-                lambda: audio_downloader.get_download_metadata(
-                    download_url, download=True
-                ),
+                self._download_audio,
+                song,
+                audio_downloader,
+                display_progress_tracker,
             )
-
-            if download_info is None:
-                logger.debug(
-                    "No download info found for %s, url: %s",
-                    song.display_name,
-                    download_url,
-                )
-
-                raise DownloaderError(
-                    f"yt-dlp failed to get metadata for: {song.name} - {song.artist}"
-                )
 
             temp_file = Path(
                 temp_folder / f"{download_info['id']}.{download_info['ext']}"
@@ -778,19 +864,6 @@ class Downloader:
                         str(output_file) + ".skip", mode="w", encoding="utf-8"
                     ) as _:
                         pass
-
-            # Remove the temp file
-            if temp_file.exists():
-                try:
-                    temp_file.unlink()
-                except (PermissionError, OSError) as exc:
-                    logger.debug(
-                        "Could not remove temp file: %s, error: %s", temp_file, exc
-                    )
-
-                    raise DownloaderError(
-                        f"Could not remove temp file: {temp_file}, possible duplicate song"
-                    ) from exc
 
             if not success and result:
                 # If the conversion failed and there is an error message
@@ -906,3 +979,6 @@ class Downloader:
                 f"{song.url} - {exception.__class__.__name__}: {exception}"
             )
             return song, None
+        finally:
+            if download_directory is not None:
+                download_directory.cleanup()

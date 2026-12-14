@@ -104,6 +104,13 @@ If you want to install Deno system-wide instead, follow the
 
 ## Usage
 
+### Windows desktop window
+
+After setting up the checkout, double-click **SpotDL GUI.pyw** in File Explorer.
+Paste a Spotify playlist link, choose a folder, and select **Check playlist**.
+SpotDL identifies matching local files and checks which remaining tracks have playable audio sources.
+Select **Download available** to start and follow the per-track and overall progress.
+
 Using SpotDL without options:
 
 ```sh

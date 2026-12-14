@@ -1,13 +1,41 @@
 from pathlib import Path
 
 import pytest
+from mutagen.id3 import APIC, ID3, TIT2
 from yt_dlp import YoutubeDL
 
 import spotdl.utils.config
 import spotdl.utils.ffmpeg
 from spotdl.types.song import Song
 from spotdl.utils.ffmpeg import convert
-from spotdl.utils.metadata import embed_metadata, get_file_metadata
+from spotdl.utils.metadata import embed_metadata, enrich_mp3_metadata, get_file_metadata
+
+
+def test_enrich_mp3_metadata_keeps_existing_tags_and_audio(tmp_path):
+    path = tmp_path / "track.mp3"
+    audio = b"test audio payload"
+    path.write_bytes(audio)
+    tags = ID3()
+    tags.add(TIT2(encoding=3, text="Existing title"))
+    tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=b"art"))
+    tags.save(path, v2_version=3)
+    song = Song.from_missing_data(
+        name="Other title",
+        album_name="Film (Original Motion Picture Soundtrack)",
+        publisher="Example Records",
+        lyrics="[00:12.34]Test line",
+    )
+
+    assert enrich_mp3_metadata(path, song)
+    tags = ID3(path)
+    assert tags["TIT2"].text == ["Existing title"]
+    assert tags["APIC:Cover"].data == b"art"
+    assert tags["TPUB"].text == ["Example Records"]
+    assert tags["TCON"].text == ["Soundtrack"]
+    assert tags.getall("USLT")[0].text == "Test line"
+    assert tags.getall("SYLT")[0].text == [("Test line", 12340)]
+    assert path.read_bytes().endswith(audio)
+    assert not enrich_mp3_metadata(path, song)
 
 
 @pytest.mark.live
